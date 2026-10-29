@@ -44,26 +44,42 @@ front_efi_write() (
     if [ "$front_mode" = install ]; then
         vtoycli partresize -C "$DISK"
         data_part=$(get_disk_part_name "$DISK" 1)
-        data_fs=$(blkid -o value -s TYPE "$data_part") || {
-            vterr "Cannot identify the filesystem on $data_part. Reconnect the disk and check it in your partition tool."
-            exit 1
-        }
-        case "$data_fs" in
-            ntfs|exfat|vfat|ext2|ext3|ext4|xfs|udf) ;;
-            *) vterr "Unsupported data filesystem: $data_fs"; exit 1 ;;
-        esac
     else
         [ "$(vtoycli partresize -L "$DISK")" = 1 ] || {
             vterr 'The existing front EFI layout cannot be validated. Stop and inspect the disk before retrying.'
             exit 1
         }
+        data_part=$(get_disk_part_name "$DISK" 2)
     fi
+    data_fs=$(blkid -o value -s TYPE "$data_part") || {
+        vterr "Cannot identify the filesystem on $data_part. Stop and inspect it in your partition tool; do not format it to retry."
+        exit 1
+    }
+    case "$data_fs" in
+        ntfs|exfat|vfat|ext2|ext3|ext4|xfs|udf) ;;
+        crypto_*|BitLocker|bitlocker)
+            vterr "Encrypted data partition $data_part ($data_fs) is unsupported. Do not format it to retry."
+            exit 1
+            ;;
+        *) vterr "Unsupported or unidentified data filesystem on $data_part: $data_fs. Do not format it to retry."; exit 1 ;;
+    esac
     for holder in /sys/class/block/${DISK#/dev/}/holders/* /sys/class/block/${DISK#/dev/}/${DISK#/dev/}*/holders/*; do
         if [ -e "$holder" ]; then
             vterr 'The target disk belongs to an active device mapper or RAID device. Stop that device before retrying.'
             exit 1
         fi
     done
+    recovery_fs=$(stat -f -c %t .) || {
+        vterr 'Cannot determine the recovery directory filesystem. Check that stat supports -f -c, then choose a persistent working directory.'
+        exit 1
+    }
+    case "$recovery_fs" in
+        ''|*[!0-9a-fA-F]*) vterr 'Cannot determine the recovery directory filesystem. Stop and check the working directory.'; exit 1 ;;
+        1021994|01021994|858458f6|858458F6)
+            vterr 'The working directory is on tmpfs/ramfs; recovery files may be lost on reboot. Move the installation package to a persistent directory on another disk.'
+            exit 1
+            ;;
+    esac
     workdir=$(mktemp -d "$(pwd -P)/ventoy-front-backup.XXXXXX")
     vtoycli partresize -Q "$DISK" "$workdir"
     model=$(cat /sys/class/block/${DISK#/dev/}/device/model 2>/dev/null || printf unknown)

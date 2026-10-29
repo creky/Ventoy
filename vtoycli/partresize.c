@@ -30,8 +30,10 @@
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <dirent.h>
 #include <linux/fs.h>
+#include <linux/magic.h>
 #include <limits.h>
 #include <fat_filelib.h>
 #include "vtoycli.h"
@@ -809,6 +811,21 @@ out:
     return rc;
 }
 
+static int front_check_backup_fs(VTOY_FRONT_IO *io, int dirfd)
+{
+    struct statfs fs;
+    int rc;
+    do { rc = fstatfs(dirfd, &fs); } while (rc && errno == EINTR);
+    if (rc)
+        return front_io_failure(io, io->directory, "query recovery filesystem", 0, 0, 0, errno, 0);
+    if ((UINT32)fs.f_type == TMPFS_MAGIC || (UINT32)fs.f_type == RAMFS_MAGIC)
+    {
+        fprintf(stderr, "Recovery directory %s is on tmpfs/ramfs; recovery files may be lost on reboot. Use a persistent directory on another disk. The target disk was NOT written.\n", io->directory);
+        return 1;
+    }
+    return 0;
+}
+
 static int front_snapshot_save(char *disk, char *directory)
 {
     int fd = -1, dirfd = -1, rc = 1, i, style;
@@ -826,7 +843,7 @@ static int front_snapshot_save(char *disk, char *directory)
         front_io_failure(&io, directory, "open recovery directory", 0, 0, 0, errno, 0);
         goto out;
     }
-    if (front_read_snapshot(&io, fd, &snapshot) ||
+    if (front_check_backup_fs(&io, dirfd) || front_read_snapshot(&io, fd, &snapshot) ||
         front_file(&io, dirfd, "snapshot.bin", &snapshot, sizeof(snapshot), 1) ||
         front_sync(&io, dirfd, directory, 0, 0, 0)) goto out;
     printf("Capacity: %.2f GiB (%llu bytes); current partition table: %s\n",
@@ -1016,7 +1033,8 @@ static int front_transaction(char *disk, char *mode, char *directory)
         front_io_failure(&io, fullpath, "open recovery directory", 0, 0, 0, errno, 0);
         goto out;
     }
-    if (front_file(&io, dirfd, "snapshot.bin", &expected, sizeof(expected), 0)) goto out;
+    if (front_check_backup_fs(&io, dirfd) ||
+        front_file(&io, dirfd, "snapshot.bin", &expected, sizeof(expected), 0)) goto out;
     front = malloc(33 * SIZE_1MB);
     core = malloc(2047 * 512);
     efi = malloc(VENTOY_EFI_PART_SIZE);
