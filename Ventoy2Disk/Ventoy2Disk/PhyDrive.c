@@ -548,7 +548,7 @@ int GetAllPhysicalDriveInfo(PHY_DRIVE_INFO *pDriveList, DWORD *pDriveCount)
 static BOOL VentoyPhydriveMatchHandle(PHY_DRIVE_INFO *pPhyDrive, HANDLE Handle)
 {
     BOOL matched = FALSE;
-    DWORD bytes, offsets[4];
+    DWORD bytes, offsets[4], error;
     int i;
     GET_LENGTH_INFORMATION length;
     STORAGE_PROPERTY_QUERY query = { 0 };
@@ -557,20 +557,26 @@ static BOOL VentoyPhydriveMatchHandle(PHY_DRIVE_INFO *pPhyDrive, HANDLE Handle)
     STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR alignment = { 0 };
     const char *expected[4] = { pPhyDrive->VendorId, pPhyDrive->ProductId,
         pPhyDrive->ProductRev, pPhyDrive->SerialNumber };
-    CHAR value[128];
+    CHAR value[128], target[64];
+    const char *operation = "get-length";
 
     if (!DeviceIoControl(Handle, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0,
-            &length, sizeof(length), &bytes, NULL) || bytes < sizeof(length) ||
+            &length, sizeof(length), &bytes, NULL)) goto io_failed;
+    if (bytes < sizeof(length) ||
         (UINT64)length.Length.QuadPart != pPhyDrive->SizeInBytes) goto out;
     query.PropertyId = StorageDeviceProperty;
     query.QueryType = PropertyStandardQuery;
+    operation = "query-header";
     if (!DeviceIoControl(Handle, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
-            &header, sizeof(header), &bytes, NULL) || bytes < sizeof(header) ||
+            &header, sizeof(header), &bytes, NULL)) goto io_failed;
+    if (bytes < sizeof(header) ||
         header.Size < sizeof(*desc) || header.Size > SIZE_1MB) goto out;
     desc = malloc(header.Size);
     if (!desc) goto out;
+    operation = "query-device";
     if (!DeviceIoControl(Handle, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
-            desc, header.Size, &bytes, NULL) || bytes < sizeof(*desc) || bytes > header.Size) goto out;
+            desc, header.Size, &bytes, NULL)) goto io_failed;
+    if (bytes < sizeof(*desc) || bytes > header.Size) goto out;
     if (desc->DeviceType != pPhyDrive->DeviceType || desc->RemovableMedia != pPhyDrive->RemovableMedia ||
         desc->BusType != pPhyDrive->BusType) goto out;
     offsets[0] = desc->VendorIdOffset;
@@ -589,8 +595,10 @@ static BOOL VentoyPhydriveMatchHandle(PHY_DRIVE_INFO *pPhyDrive, HANDLE Handle)
         if (strcmp(value, expected[i])) goto out;
     }
     query.PropertyId = StorageAccessAlignmentProperty;
+    operation = "query-alignment";
     if (!DeviceIoControl(Handle, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
-            &alignment, sizeof(alignment), &bytes, NULL) || bytes < sizeof(alignment) ||
+            &alignment, sizeof(alignment), &bytes, NULL)) goto io_failed;
+    if (bytes < sizeof(alignment) ||
         alignment.BytesPerLogicalSector != pPhyDrive->BytesPerLogicalSector ||
         alignment.BytesPerPhysicalSector != pPhyDrive->BytesPerPhysicalSector) goto out;
     matched = TRUE;
@@ -598,16 +606,40 @@ out:
     free(desc);
     if (!matched) Log("PhysicalDrive%d identity does not match the selected disk.", pPhyDrive->PhyDrive);
     return matched;
+io_failed:
+    error = GetLastError();
+    if (pPhyDrive->FrontEfi || pPhyDrive->ResizeFrontEfi)
+    {
+        safe_sprintf(target, "\\\\.\\PhysicalDrive%d", pPhyDrive->PhyDrive);
+        pPhyDrive->FrontEfiError = FRONT_ERR_DISK_IO;
+        VentoyFrontRecordIoError(&pPhyDrive->FrontIoError, TRUE, target,
+            "disk identity validation", operation, 0, 0, 0, error, FALSE);
+    }
+    Log("PhysicalDrive%d identity query failed: %s error:%lu", pPhyDrive->PhyDrive, operation, error);
+    free(desc);
+    return FALSE;
 }
 
 BOOL VentoyPhydriveMatch(PHY_DRIVE_INFO *pPhyDrive)
 {
     BOOL matched;
+    DWORD error;
     HANDLE handle;
     CHAR name[64];
     safe_sprintf(name, "\\\\.\\PhysicalDrive%d", pPhyDrive->PhyDrive);
     handle = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (handle == INVALID_HANDLE_VALUE) return FALSE;
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        error = GetLastError();
+        if (pPhyDrive->FrontEfi || pPhyDrive->ResizeFrontEfi)
+        {
+            pPhyDrive->FrontEfiError = FRONT_ERR_DISK_IO;
+            VentoyFrontRecordIoError(&pPhyDrive->FrontIoError, TRUE, name,
+                "disk identity validation", "open", 0, 0, 0, error, FALSE);
+        }
+        Log("PhysicalDrive%d identity query open failed error:%lu", pPhyDrive->PhyDrive, error);
+        return FALSE;
+    }
     matched = VentoyPhydriveMatchHandle(pPhyDrive, handle);
     CloseHandle(handle);
     return matched;

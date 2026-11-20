@@ -1006,6 +1006,7 @@ static int front_transaction(char *disk, char *mode, char *directory)
 {
     int fd = -1, dirfd = -1, rc = 1, written = 0, backup_ready = 0;
     int style, update, core_start, core_len, textlen, tail_len, markerfd = -1, marker_created = 0;
+    int efi_offset;
     UINT8 boot[512], tail[33 * 512];
     UINT8 *front = NULL, *core = NULL, *efi = NULL;
     VTOY_FRONT_SNAPSHOT expected, current;
@@ -1124,7 +1125,8 @@ static int front_transaction(char *disk, char *mode, char *directory)
     /* From here onward no files are created, and every disk access uses the same claimed device. */
     written = 1;
     io.stage = "EFI write/readback";
-    if (front_write_verify(&io, fd, 2048 * 512ULL, efi, VENTOY_EFI_PART_SIZE)) goto out;
+    for (efi_offset = 0; efi_offset < VENTOY_EFI_PART_SIZE; efi_offset += SIZE_1MB)
+        if (front_write_verify(&io, fd, 2048 * 512ULL + efi_offset, efi + efi_offset, SIZE_1MB)) goto out;
     io.stage = "BIOS core write/readback";
     if (front_write_verify(&io, fd, core_start * 512ULL, core, core_len)) goto out;
     io.stage = "boot code write/readback";
