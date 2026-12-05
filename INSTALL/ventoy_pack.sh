@@ -60,6 +60,14 @@ else
     OPT='-a'
 fi
 
+# in case we forgot to build grub
+for i in i386-pc i386-efi arm64-efi mips64el-efi x86_64-efi; do
+    if [ ! -f ./grub/$i/fs.lst ]; then
+        echo "./grub/$i/fs.lst not exist, please build grub first."
+        exit 1
+    fi
+done
+
 front_efi_ready=1
 front_efi_binary() {
     if [ ! -f "$1" ] || ! grep -aFq "${2:-VTOY_FRONT_EFI_V1}" "$1"; then
@@ -116,6 +124,12 @@ if ! [ -d $GRUB_DIR ]; then
 fi
 
 
+cd ../BUSYBOX/chmod
+sh build.sh
+cd -
+
+
+
 cd ../IMG
 if [ "$front_efi_ready" = "1" ]; then
     bash -e -o pipefail mkcpio.sh || exit 1
@@ -125,6 +139,7 @@ else
     sh mkloopex.sh
 fi
 cd -
+
 
 cd ../Unix
 sh pack_unix.sh
